@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ───────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function getRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isLearner() {
+      return isSignedIn() && getRole() == 'learner';
+    }
+
+    function isInstructor() {
+      return isSignedIn() && getRole() == 'instructor';
+    }
+
+    // ─── users ──────────────────────────────────────────────────────────
+    // Users may read and write only their own profile document.
+    match /users/{userId} {
+      allow read:  if isOwner(userId);
+      allow create: if isOwner(userId)
+                    && !('password' in request.resource.data)
+                    && !('passwordHash' in request.resource.data);
+      allow update: if isOwner(userId)
+                    && !('password' in request.resource.data)
+                    && !('passwordHash' in request.resource.data)
+                    && !('role' in request.resource.data);  // role is immutable after signup
+    }
+
+    // ─── courses ────────────────────────────────────────────────────────
+    // Anyone (even unauthenticated) can read published courses.
+    // Only the owning instructor may create / update / delete their courses.
+    match /courses/{courseId} {
+      allow read: if true;
+
+      allow create: if isInstructor()
+                    && request.resource.data.instructorId == request.auth.uid;
+
+      allow update: if isInstructor()
+                    && resource.data.instructorId == request.auth.uid;
+
+      allow delete: if isInstructor()
+                    && resource.data.instructorId == request.auth.uid;
+    }
+
+    // ─── lessons ────────────────────────────────────────────────────────
+    // Anyone can read lessons; only the course's owning instructor may write them.
+    match /lessons/{lessonId} {
+      allow read: if true;
+
+      allow create: if isInstructor()
+                    && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorId == request.auth.uid;
+
+      allow update, delete: if isInstructor()
+                    && get(/databases/$(database)/documents/courses/$(resource.data.courseId)).data.instructorId == request.auth.uid;
+    }
+
+    // ─── enrollments ────────────────────────────────────────────────────
+    // Learners can create their own enrollment and read/update it;
+    // they cannot read other learners' enrollments.
+    match /enrollments/{enrollmentId} {
+      allow read:   if isSignedIn() && resource.data.learnerId == request.auth.uid;
+
+      allow create: if isLearner()
+                    && request.resource.data.learnerId == request.auth.uid;
+
+      // Allow progress/completion updates by the learner who owns the enrollment
+      allow update: if isLearner()
+                    && resource.data.learnerId == request.auth.uid
+                    && request.resource.data.learnerId == request.auth.uid;
+
+      allow delete: if false; // enrollments are permanent
+    }
+
+    // ─── lessonProgress ─────────────────────────────────────────────────
+    // Learners can create and read only their own progress records.
+    match /lessonProgress/{progressId} {
+      allow read:   if isSignedIn() && resource.data.learnerId == request.auth.uid;
+
+      allow create: if isLearner()
+                    && request.resource.data.learnerId == request.auth.uid;
+
+      allow update, delete: if false; // progress records are immutable
+    }
+
+    // ─── certificates ───────────────────────────────────────────────────
+    // Learners can read their own certificates; the system creates them.
+    match /certificates/{certId} {
+      allow read:   if isSignedIn() && resource.data.learnerId == request.auth.uid;
+
+      allow create: if isLearner()
+                    && request.resource.data.learnerId == request.auth.uid;
+
+      allow update, delete: if false; // certificates are immutable
+    }
+  }
+}
